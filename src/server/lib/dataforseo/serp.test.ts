@@ -111,14 +111,9 @@ describe("rank check task queue", () => {
 
     // DataForSEO rejects stop_crawl_on_match for the google engine: sending it
     // failed every scheduled rank-tracking run, so no posted task may carry it.
-    const withoutStopCrawl = expect.not.objectContaining({
-      stop_crawl_on_match: expect.anything(),
-    });
-    expect(parseDataforseoRequestBody(fetchMock.mock.calls[0]?.[1])).toEqual([
-      withoutStopCrawl,
-      withoutStopCrawl,
-      withoutStopCrawl,
-    ]);
+    const tasks = parseDataforseoRequestBody(fetchMock.mock.calls[0]?.[1]);
+    expect(tasks).toHaveLength(3);
+    expect(JSON.stringify(tasks)).not.toContain("stop_crawl_on_match");
     expect(result.data).toEqual([
       {
         keyword: "alpha",
