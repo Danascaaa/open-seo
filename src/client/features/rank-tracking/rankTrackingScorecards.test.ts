@@ -9,7 +9,13 @@ function device(
   position: number | null,
   previousPosition: number | null,
 ): RankTrackingDeviceResult {
-  return { position, previousPosition, rankingUrl: null, serpFeatures: [] };
+  return {
+    position,
+    previousPosition,
+    rankingUrl: null,
+    serpFeatures: [],
+    notChecked: false,
+  };
 }
 
 function row(
@@ -52,6 +58,14 @@ describe("computeScorecards", () => {
     const result = computeScorecards(rows, "desktop");
     expect(result.top3).toBe(2);
     expect(result.top10).toBe(3);
+  });
+
+  it("doesn't count a keyword the latest check missed as lost", () => {
+    const missed = { ...device(null, 8), notChecked: true };
+    const result = computeScorecards([row(missed)], "desktop");
+
+    expect(result.declined).toBe(0);
+    expect(result.rankingDelta).toBe(0);
   });
 
   it("computes volume-weighted visibility (0–100%) and its delta", () => {

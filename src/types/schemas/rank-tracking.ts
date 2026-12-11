@@ -29,8 +29,14 @@ export type RankCheckTriggerResult =
 export interface RankTrackingDeviceResult {
   position: number | null;
   previousPosition: number | null;
+  /** Null while `position` is set means the page is unknown: Google hid it. */
   rankingUrl: string | null;
   serpFeatures: string[];
+  /**
+   * The latest check returned nothing for this keyword on this device, so a
+   * null position doesn't mean "not ranking" and a set one is from before.
+   */
+  notChecked: boolean;
 }
 
 export interface RankTrackingRow {

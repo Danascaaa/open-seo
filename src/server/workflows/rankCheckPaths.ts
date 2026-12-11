@@ -14,6 +14,10 @@ import { AppError } from "@/server/lib/errors";
 import type { RankTrackingConfig } from "@/types/schemas/rank-tracking";
 import { KEYWORDS_PER_BATCH } from "@/shared/rank-tracking";
 import { pgStep } from "@/server/workflows/pgStep";
+import {
+  expandToTaskInputs,
+  type RankCheckFailure,
+} from "@/server/workflows/rankCheckFailures";
 
 const SINGLE_ATTEMPT_STEP_CONFIG = {
   retries: { limit: 0, delay: "1 second" as const },
@@ -53,20 +57,28 @@ interface CheckContext {
   runId: string;
 }
 
-/** Expand keywords into one task input per keyword/device pair. */
-function expandToTaskInputs(
-  keywords: KeywordEntry[],
-  devices: RankTrackingConfig["devices"],
-): RankCheckTaskInput[] {
-  const deviceList: Array<"desktop" | "mobile"> =
-    devices === "both" ? ["desktop", "mobile"] : [devices];
-  return keywords.flatMap((kw) =>
-    deviceList.map((device) => ({
-      keyword: kw.keyword,
-      keywordId: kw.id,
-      device,
-    })),
-  );
+const UNREADABLE_SERP_REASON =
+  "Google hid the site behind every result, so the position could not be read";
+
+/**
+ * Set aside results whose SERP was unreadable: saving their null position
+ * would record the keyword as "not ranking".
+ */
+function splitUnreadable(results: RankCheckResultWithDevice[]): {
+  readable: RankCheckResultWithDevice[];
+  failures: RankCheckFailure[];
+} {
+  return {
+    readable: results.filter((r) => !r.unreadable),
+    failures: results
+      .filter((r) => r.unreadable)
+      .map(({ keyword, keywordId, device }) => ({
+        keyword,
+        keywordId,
+        device,
+        reason: UNREADABLE_SERP_REASON,
+      })),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -77,13 +89,14 @@ function expandToTaskInputs(
 
 /**
  * Check keyword/device pairs against the live endpoint and persist snapshots.
- * Per-call failures are logged and skipped (the metered client already charged
- * or refused each call individually). Returns the snapshot count written.
+ * Per-call failures don't stop the batch (the metered client already charged
+ * or refused each call individually). Returns the snapshot count written and
+ * the pairs that got none.
  */
 async function checkBatchLive(
   ctx: CheckContext,
   tasks: RankCheckTaskInput[],
-): Promise<number> {
+): Promise<{ written: number; failures: RankCheckFailure[] }> {
   const settled = await Promise.allSettled(
     tasks.map((task) =>
       ctx.client.serp
@@ -101,7 +114,7 @@ async function checkBatchLive(
     ),
   );
   const results: RankCheckResultWithDevice[] = [];
-  let firstError: string | null = null;
+  const rejected: RankCheckFailure[] = [];
   settled.forEach((outcome, index) => {
     if (outcome.status === "fulfilled") {
       results.push(outcome.value);
@@ -110,25 +123,30 @@ async function checkBatchLive(
     const reason: unknown = outcome.reason;
     const code = reason instanceof AppError ? reason.code : "UNKNOWN";
     const message = reason instanceof Error ? reason.message : String(reason);
-    firstError ??= message;
     // DataForSEO erring on its own side is a provider flake, not our bug: the
     // keyword just misses this run and finalize reports it to the user. Every
     // other rejection (no credits, bad API key) is ours and stays at error.
     const log = code === "UPSTREAM_UNAVAILABLE" ? console.warn : console.error;
     const task = tasks[index];
+    rejected.push({ ...task, reason: message });
     log(
       `[rank-check] ${ctx.runId} live call failed (${code}) keyword="${task.keyword}" device=${task.device}: ${message}`,
     );
   });
-  if (firstError) {
-    await RankTrackingRepository.setRunErrorIfEmpty(ctx.runId, firstError);
-  }
-  if (results.length > 0) {
-    await RankTrackingRepository.insertSnapshots(
-      mapResultsToSnapshotRows(ctx.runId, results),
+  const { readable, failures: unreadable } = splitUnreadable(results);
+  const failures = [...rejected, ...unreadable];
+  if (failures.length > 0) {
+    await RankTrackingRepository.setRunErrorIfEmpty(
+      ctx.runId,
+      failures[0].reason,
     );
   }
-  return results.length;
+  if (readable.length > 0) {
+    await RankTrackingRepository.insertSnapshots(
+      mapResultsToSnapshotRows(ctx.runId, readable),
+    );
+  }
+  return { written: readable.length, failures };
 }
 
 /**
@@ -136,10 +154,15 @@ async function checkBatchLive(
  * Snapshots are written incrementally after each batch so partial results
  * survive batch failures. ~6s per keyword batch.
  * Billing is handled per-call by the metered client.
+ *
+ * Failed pairs are appended to `failures` rather than returned, so the ones
+ * already known survive a later batch throwing. Steps return theirs, which
+ * keeps the list identical when the engine replays the run.
  */
 export async function runLiveCheck(
   step: WorkflowStep,
   ctx: CheckContext,
+  failures: RankCheckFailure[],
 ): Promise<void> {
   for (let i = 0; i < ctx.keywords.length; i += KEYWORDS_PER_BATCH) {
     const keywordBatch = ctx.keywords.slice(i, i + KEYWORDS_PER_BATCH);
@@ -147,19 +170,20 @@ export async function runLiveCheck(
     const batchIndex = Math.floor(i / KEYWORDS_PER_BATCH);
     const keywordsChecked = i + keywordBatch.length;
 
-    await pgStep(
+    const outcome = await pgStep(
       step,
       `live-batch-${batchIndex}`,
       SINGLE_ATTEMPT_STEP_CONFIG,
       async () => {
-        const written = await checkBatchLive(ctx, batchTasks);
+        const batch = await checkBatchLive(ctx, batchTasks);
         // Progress for the UI; finalize recounts from the DB anyway.
         await RankTrackingRepository.updateRun(ctx.runId, {
           keywordsChecked,
         });
-        return written;
+        return batch;
       },
     );
+    failures.push(...outcome.failures);
   }
 }
 
@@ -198,6 +222,8 @@ interface CollectRoundOutcome {
   stillPending: PostedRankCheckTask[];
   /** Tasks DataForSEO failed — route to the live fallback. */
   failed: PostedRankCheckTask[];
+  /** Tasks whose SERP was unreadable — a second crawl would be too. */
+  unreadable: RankCheckFailure[];
 }
 
 /**
@@ -249,12 +275,14 @@ async function collectQueuedRound(
     });
   }
 
+  const { readable, failures: unreadable } = splitUnreadable(completed);
+  firstError ??= unreadable[0]?.reason ?? null;
   if (firstError) {
     await RankTrackingRepository.setRunErrorIfEmpty(ctx.runId, firstError);
   }
-  if (completed.length > 0) {
+  if (readable.length > 0) {
     await RankTrackingRepository.insertSnapshots(
-      mapResultsToSnapshotRows(ctx.runId, completed),
+      mapResultsToSnapshotRows(ctx.runId, readable),
     );
     // Progress for the UI; finalize recounts from the DB anyway.
     const snapshots = await RankTrackingRepository.getSnapshotsForRun(
@@ -265,7 +293,7 @@ async function collectQueuedRound(
     });
   }
 
-  return { collected: completed.length, stillPending, failed };
+  return { collected: readable.length, stillPending, failed, unreadable };
 }
 
 /** Per-run accounting for the queued path, in keyword/device task units. */
@@ -287,10 +315,12 @@ export interface QueuedCheckStats {
  * still unfinished after the polling window — plus tasks DataForSEO rejected
  * or failed — gets one shot at the live endpoint so a run never hangs on a
  * stuck queue. Billing happens at task_post (and per live-fallback call).
+ * Failed pairs are appended to `failures`, as in runLiveCheck.
  */
 export async function runQueuedCheck(
   step: WorkflowStep,
   ctx: CheckContext,
+  failures: RankCheckFailure[],
 ): Promise<QueuedCheckStats> {
   const taskInputs = expandToTaskInputs(ctx.keywords, ctx.devices);
 
@@ -377,6 +407,7 @@ export async function runQueuedCheck(
     stats.queueCollected += outcome.collected;
     pending = [...outcome.stillPending, ...overflow];
     fallback.push(...outcome.failed);
+    failures.push(...outcome.unreadable);
   }
 
   // Live fallback: queued tasks that never finished, failed, or were rejected
@@ -396,12 +427,14 @@ export async function runQueuedCheck(
     const batch = stragglers.slice(i, i + KEYWORDS_PER_BATCH);
     const batchIndex = Math.floor(i / KEYWORDS_PER_BATCH);
 
-    stats.fallbackChecked += await pgStep(
+    const outcome = await pgStep(
       step,
       `fallback-batch-${batchIndex}`,
       SINGLE_ATTEMPT_STEP_CONFIG,
       () => checkBatchLive(ctx, batch),
     );
+    stats.fallbackChecked += outcome.written;
+    failures.push(...outcome.failures);
   }
 
   return stats;

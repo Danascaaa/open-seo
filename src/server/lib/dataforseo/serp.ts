@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { dataforseoGet, dataforseoPost } from "@/server/lib/dataforseo/core";
 import { assertPaidInteger } from "@/server/lib/dataforseo/paid-input-guards";
+import { unmaskSerpItem } from "@/server/lib/dataforseo/serp-masked";
 import { MAX_TASKS_PER_POST } from "@/server/lib/dataforseo/shared";
 import {
   assertOk,
@@ -67,6 +68,15 @@ const serpSnapshotItemSchema = z
 
 export type SerpLiveItem = z.infer<typeof serpSnapshotItemSchema>;
 
+function parseSerpItems(
+  endpoint: string,
+  task: DataforseoTaskLike,
+): SerpLiveItem[] {
+  return parseTaskItems(endpoint, task, serpSnapshotItemSchema).map(
+    unmaskSerpItem,
+  );
+}
+
 export async function fetchLiveSerp(input: {
   keyword: string;
   locationCode: number;
@@ -91,11 +101,7 @@ export async function fetchLiveSerp(input: {
   // response in the normal billing path and return an empty item list.
   const task = assertOk(response, { treatNoResultsAsEmpty: true });
   return {
-    data: parseTaskItems(
-      "google-organic-live-advanced",
-      task,
-      serpSnapshotItemSchema,
-    ),
+    data: parseSerpItems("google-organic-live-advanced", task),
     billing: buildTaskBilling(task),
   };
 }
@@ -104,20 +110,29 @@ export interface RankCheckResult {
   keywordId: string;
   keyword: string;
   position: number | null;
+  /** Null while ranking means the site is known but not the page. */
   url: string | null;
   serpFeatures: string[];
+  /**
+   * No organic result revealed its site, so a null position says nothing about
+   * the target. Must not be stored as "not ranking".
+   */
+  unreadable: boolean;
+}
+
+function stripWww(host: string): string {
+  return host.toLowerCase().replace(/^www\./, "");
 }
 
 function buildRankCheckResult(
   input: { keywordId: string; keyword: string; targetDomain: string },
   items: SerpLiveItem[],
 ): RankCheckResult {
-  const target = input.targetDomain.toLowerCase();
-  const organicMatch = items.find((item) => {
-    if (item.type !== "organic" || item.domain == null) return false;
-    const domain = item.domain.toLowerCase();
-    return domain === target || domain.endsWith(`.${target}`);
-  });
+  const target = stripWww(input.targetDomain);
+  const organicItems = items.filter((item) => item.type === "organic");
+  const organicMatch = organicItems.find(
+    (item) => item.domain != null && stripWww(item.domain) === target,
+  );
 
   return {
     keywordId: input.keywordId,
@@ -130,6 +145,9 @@ function buildRankCheckResult(
       : null,
     url: organicMatch?.url ?? null,
     serpFeatures: [...new Set(items.map((item) => item.type).filter(Boolean))],
+    unreadable:
+      organicItems.length > 0 &&
+      organicItems.every((item) => item.domain == null),
   };
 }
 
@@ -164,11 +182,7 @@ export async function fetchRankCheckSerp(input: {
   // "No Search Results" (40501) is valid for obscure/new keywords — treat as an
   // empty result set rather than failing the whole rank-tracking run.
   const task = assertOk(response, { treatNoResultsAsEmpty: true });
-  const items = parseTaskItems(
-    "google-organic-live-advanced",
-    task,
-    serpSnapshotItemSchema,
-  );
+  const items = parseSerpItems("google-organic-live-advanced", task);
 
   return {
     data: buildRankCheckResult(input, items),
@@ -318,11 +332,7 @@ export async function fetchRankCheckTaskResult(input: {
     };
   }
 
-  const items = parseTaskItems(
-    "google-organic-task-get-advanced",
-    task,
-    serpSnapshotItemSchema,
-  );
+  const items = parseSerpItems("google-organic-task-get-advanced", task);
   return { status: "completed", result: buildRankCheckResult(input, items) };
 }
 

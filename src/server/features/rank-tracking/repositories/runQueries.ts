@@ -71,6 +71,23 @@ export async function getLatestRunForConfig(configId: string) {
   return rows[0] ?? null;
 }
 
+/** The last check of the whole keyword list to reach an end, good or bad. */
+export async function getLatestFinishedFullRun(configId: string) {
+  const rows = await db
+    .select()
+    .from(rankCheckRuns)
+    .where(
+      and(
+        eq(rankCheckRuns.configId, configId),
+        eq(rankCheckRuns.isSubsetRun, false),
+        inArray(rankCheckRuns.status, ["completed", "failed"]),
+      ),
+    )
+    .orderBy(desc(rankCheckRuns.startedAt))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
 /**
  * Returns the currently active (pending or running) run for a config, if any.
  * At most one such row exists, enforced by the partial unique index.

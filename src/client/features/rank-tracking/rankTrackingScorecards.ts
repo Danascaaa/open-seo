@@ -55,7 +55,9 @@ export function computeScorecards(
   let visVolume = 0; // Σ volume over keywords with known volume
 
   for (const row of rows) {
-    const { position, previousPosition } = row[device];
+    const { position, previousPosition, notChecked } = row[device];
+    // No result from the latest check: neither ranking nor lost.
+    if (position === null && notChecked) continue;
 
     if (position !== null) {
       countCurrent += 1;
