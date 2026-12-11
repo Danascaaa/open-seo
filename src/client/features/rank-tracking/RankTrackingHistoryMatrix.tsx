@@ -62,7 +62,7 @@ export function RankTrackingHistoryMatrix({
                   {kw.keyword}
                 </td>
                 {runs.map((r, i) => {
-                  const position = byRun?.get(r.runId) ?? null;
+                  const position = byRun?.get(r.runId);
                   const previous =
                     i > 0 ? (byRun?.get(runs[i - 1].runId) ?? null) : undefined;
                   return (
@@ -84,9 +84,17 @@ function MatrixCell({
   position,
   previous,
 }: {
-  position: number | null;
+  /** null = didn't rank; undefined = that check has no result for it. */
+  position: number | null | undefined;
   previous: number | null | undefined;
 }) {
+  if (position === undefined) {
+    return (
+      <span className="text-base-content/30" title="No result from this check">
+        ·
+      </span>
+    );
+  }
   if (position === null) {
     return <span className="text-base-content/30">—</span>;
   }

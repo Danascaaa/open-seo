@@ -58,7 +58,19 @@ export function DeviceRankCell({
 }: {
   result: RankTrackingDeviceResult;
 }) {
-  const { position, previousPosition } = result;
+  const { position, previousPosition, notChecked } = result;
+
+  // The latest check got no answer — not the same as "doesn't rank"
+  if (position === null && notChecked) {
+    return (
+      <span
+        className="text-xs text-warning"
+        title="The latest check returned no result for this keyword"
+      >
+        not checked
+      </span>
+    );
+  }
 
   // Nothing at all
   if (position === null && previousPosition === null) {
@@ -114,7 +126,12 @@ export function DeviceUrlCell({
   domain: string;
 }) {
   if (!result.rankingUrl) {
-    return <span className="text-base-content/40 text-xs">-</span>;
+    // Ranking without a URL: Google hid the link behind a redirect.
+    return (
+      <span className="text-base-content/40 text-xs">
+        {result.position === null ? "-" : "unknown"}
+      </span>
+    );
   }
   return (
     <a
@@ -164,7 +181,9 @@ export function CpcCell({ value }: { value: number | null }) {
 export function csvChange(
   current: number | null,
   previous: number | null,
+  notChecked = false,
 ): number | string {
+  if (current === null && notChecked) return "not checked";
   if (previous === null) return current !== null ? "new" : "";
   if (current === null) return "lost";
   return previous - current;
@@ -211,7 +230,11 @@ export function buildRankTrackingExport(
     ...(showDesktop
       ? [
           row.desktop.position ?? "",
-          csvChange(row.desktop.position, row.desktop.previousPosition),
+          csvChange(
+            row.desktop.position,
+            row.desktop.previousPosition,
+            row.desktop.notChecked,
+          ),
           row.desktop.rankingUrl ?? "",
           row.desktop.serpFeatures.join(", "),
         ]
@@ -219,7 +242,11 @@ export function buildRankTrackingExport(
     ...(showMobile
       ? [
           row.mobile.position ?? "",
-          csvChange(row.mobile.position, row.mobile.previousPosition),
+          csvChange(
+            row.mobile.position,
+            row.mobile.previousPosition,
+            row.mobile.notChecked,
+          ),
           row.mobile.rankingUrl ?? "",
           row.mobile.serpFeatures.join(", "),
         ]

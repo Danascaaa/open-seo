@@ -225,6 +225,16 @@ export function RankTrackingDomainDetail({
         </div>
       )}
 
+      {latestRun?.status === "completed" && latestRun.errorMessage && (
+        <div className="alert alert-warning text-sm py-2">
+          <AlertTriangle className="size-4" />
+          <span>
+            <span className="font-medium">Last check was incomplete.</span>{" "}
+            {latestRun.errorMessage}
+          </span>
+        </div>
+      )}
+
       <FreePlanAlert visible={isFreePlan} />
 
       {/* Results card */}

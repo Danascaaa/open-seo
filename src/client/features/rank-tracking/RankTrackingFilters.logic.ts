@@ -150,6 +150,7 @@ export function applyFilters(
         row.desktop.position,
         filters.minDesktopPos,
         filters.maxDesktopPos,
+        row.desktop.notChecked,
       )
     )
       return false;
@@ -159,6 +160,7 @@ export function applyFilters(
         row.mobile.position,
         filters.minMobilePos,
         filters.maxMobilePos,
+        row.mobile.notChecked,
       )
     )
       return false;
@@ -192,11 +194,12 @@ export function matchesPositionFilter(
   position: number | null,
   minValue: string,
   maxValue: string,
+  notChecked = false,
 ): boolean {
   if (!minValue && !maxValue) return true;
 
   const max = maxValue === "" ? Infinity : Number(maxValue);
-  if (max === 0) return position === null;
+  if (max === 0) return position === null && !notChecked;
 
   if (position === null) return false;
 

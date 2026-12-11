@@ -277,6 +277,51 @@ describe("MCP tool text output (service-backed tools)", () => {
     expect(out).toContain("seo tools | 3 | 5 | 7 | —");
   });
 
+  it("get_rank_tracker tells unchecked keywords from absent ones", async () => {
+    mocks.getTracker.mockResolvedValue({
+      config: {
+        id: "tracker_1",
+        domain: "example.com",
+        scheduleInterval: "weekly",
+        devices: "mobile",
+        serpDepth: 40,
+      },
+      results: {
+        run: {
+          id: "run_1",
+          lastCheckedAt: "2026-07-01 10:00:00",
+          completedAt: "2026-07-01T10:00:00.000Z",
+          status: "completed",
+          errorMessage:
+            'Checked 1 of 3 keyword(s). No result for: "failed", "stale" (Internal SE Server Error.)',
+        },
+        rows: [
+          ["absent", null, false],
+          ["failed", null, true],
+          ["stale", 9, true],
+        ].map(([keyword, position, notChecked]) => ({
+          keyword,
+          desktop: { position: null, previousPosition: null },
+          mobile: { position, previousPosition: 4, notChecked },
+        })),
+      },
+    });
+
+    const out = textContent(
+      await getRankTrackerTool.handler(
+        { projectId: "project_1", trackerId: "tracker_1" },
+        toolContext,
+      ),
+    );
+
+    expect(out).toContain(
+      'Latest run: 2026-07-01T10:00:00.000Z — Checked 1 of 3 keyword(s). No result for: "failed", "stale" (Internal SE Server Error.)',
+    );
+    expect(out).toContain("absent | — | — | — | 4");
+    expect(out).toContain("failed | — | — | not checked | 4");
+    expect(out).toContain("stale | — | — | 9 (not rechecked) | 4");
+  });
+
   it("get_rank_tracker surfaces the latest run failure", async () => {
     mocks.getTracker.mockResolvedValue({
       config: {

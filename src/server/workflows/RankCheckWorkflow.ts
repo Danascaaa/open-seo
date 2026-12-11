@@ -13,8 +13,16 @@ import {
   runQueuedCheck,
   type QueuedCheckStats,
 } from "@/server/workflows/rankCheckPaths";
+import {
+  describeIncompleteRun,
+  expandToTaskInputs,
+  type RankCheckFailure,
+} from "@/server/workflows/rankCheckFailures";
 import { pgStep } from "@/server/workflows/pgStep";
-import { createDataforseoClient } from "@/server/lib/dataforseo";
+import {
+  createDataforseoClient,
+  type RankCheckTaskInput,
+} from "@/server/lib/dataforseo";
 import { captureServerEvent } from "@/server/lib/posthog";
 import { AppError } from "@/server/lib/errors";
 import { autumn } from "@/server/billing/autumn";
@@ -141,6 +149,8 @@ async function finalizeRankCheckRun(input: {
   projectId: string;
   billingCustomer: BillingCustomerContext;
   trigger: RankCheckParams["trigger"];
+  tasks: RankCheckTaskInput[];
+  failures: RankCheckFailure[];
   batchError: string | null;
   queueStats: QueuedCheckStats | null;
 }) {
@@ -166,7 +176,6 @@ async function finalizeRankCheckRun(input: {
     .size;
 
   const keywordsTotal = run.keywordsTotal || keywordsChecked;
-  const incompleteCount = keywordsTotal - keywordsChecked;
 
   // Batch steps record the first per-keyword rejection on the run as it
   // happens, so a failed run shows the vendor's reason rather than a count.
@@ -176,9 +185,14 @@ async function finalizeRankCheckRun(input: {
   const errorMessage =
     status === "failed"
       ? (keywordError ?? "No keywords could be checked.")
-      : incompleteCount > 0
-        ? `Checked ${keywordsChecked} of ${keywordsTotal} keyword(s)${keywordError ? `: ${keywordError}` : ""}`
-        : null;
+      : // A keyword left out of a run reads like one that doesn't rank, so
+        // say which ones got no result and why.
+        describeIncompleteRun({
+          tasks: input.tasks,
+          snapshots,
+          failures: input.failures,
+          runError: input.batchError ?? run.errorMessage,
+        });
 
   // Flipping status away from 'pending'/'running' is what releases the
   // partial-index slot for the next run.
@@ -345,6 +359,7 @@ export class RankCheckWorkflow extends WorkflowEntrypoint<
 
       let batchError: string | null = null;
       let queueStats: QueuedCheckStats | null = null;
+      const failures: RankCheckFailure[] = [];
 
       try {
         const checkContext = {
@@ -361,9 +376,9 @@ export class RankCheckWorkflow extends WorkflowEntrypoint<
         // Scheduled checks use DataForSEO's task queue (~30% of live cost);
         // manual checks stay on the live endpoint for instant results.
         if (trigger === "scheduled") {
-          queueStats = await runQueuedCheck(step, checkContext);
+          queueStats = await runQueuedCheck(step, checkContext, failures);
         } else {
-          await runLiveCheck(step, checkContext);
+          await runLiveCheck(step, checkContext, failures);
         }
       } catch (error) {
         // Batch failure — snapshots for completed batches are already
@@ -379,6 +394,8 @@ export class RankCheckWorkflow extends WorkflowEntrypoint<
           projectId,
           billingCustomer,
           trigger,
+          tasks: expandToTaskInputs(keywords, devices),
+          failures,
           batchError,
           queueStats,
         }),

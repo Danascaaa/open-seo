@@ -42,12 +42,14 @@ function makeRow(
       previousPosition: null,
       rankingUrl: null,
       serpFeatures: [],
+      notChecked: false,
     },
     mobile: {
       position: mobilePosition,
       previousPosition: null,
       rankingUrl: null,
       serpFeatures: [],
+      notChecked: false,
     },
   };
 }
@@ -76,6 +78,11 @@ describe("matchesPositionFilter", () => {
     expect(matchesPositionFilter(null, "", "0")).toBe(true);
     expect(matchesPositionFilter(1, "", "0")).toBe(false);
     expect(matchesPositionFilter(20, "10", "0")).toBe(false);
+  });
+
+  it("leaves out keywords the latest check returned nothing for", () => {
+    expect(matchesPositionFilter(null, "", "0", true)).toBe(false);
+    expect(matchesPositionFilter(null, "", "", true)).toBe(true);
   });
 
   it("keeps regular rank ranges unchanged", () => {

@@ -219,4 +219,58 @@ describe("rank check finalization", () => {
     );
     expect(mocks.updateConfig).not.toHaveBeenCalled();
   });
+
+  it("names the keywords a completed run could not check", async () => {
+    mocks.getSnapshotsForRun.mockResolvedValue([
+      { trackingKeywordId: "kw_0", device: "desktop", position: null },
+      { trackingKeywordId: "kw_2", device: "desktop", position: 4 },
+    ]);
+    mocks.getRunById.mockResolvedValue({
+      ...activeRun,
+      keywordsTotal: 3,
+      errorMessage: "Internal SE Server Error.",
+    });
+    mocks.runLiveCheck.mockImplementation(
+      async (_step: unknown, _context: unknown, failures: unknown[]) => {
+        failures.push({
+          keyword: "keyword 1",
+          keywordId: "kw_1",
+          device: "desktop",
+          reason: "DataForSEO request timed out",
+        });
+      },
+    );
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the mocked base class does not inspect Worker constructor context
+    const workflow = new RankCheckWorkflow({} as ExecutionContext, {} as Env);
+
+    await workflow.run(
+      {
+        instanceId: "run_1",
+        timestamp: new Date(),
+        payload: {
+          runId: "run_1",
+          configId: "config_1",
+          billingCustomer,
+          projectId: "project_1",
+          domain: "example.com",
+          locationCode: 2840,
+          languageCode: "en",
+          devices: "desktop",
+          serpDepth: 10,
+          trigger: "manual",
+        },
+      },
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- workflow steps are executed directly by the pgStep mock
+      {} as WorkflowStep,
+    );
+
+    expect(mocks.updateRun).toHaveBeenCalledWith(
+      "run_1",
+      expect.objectContaining({
+        status: "completed",
+        errorMessage:
+          'Checked 2 of 3 keyword(s). No result for: "keyword 1" (DataForSEO request timed out)',
+      }),
+    );
+  });
 });

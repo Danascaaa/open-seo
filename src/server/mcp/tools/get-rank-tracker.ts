@@ -8,20 +8,30 @@ import {
 } from "@/server/mcp/output-schemas";
 import { withMcpProjectAuth } from "@/server/mcp/project-auth";
 import {
+  formatMcpCell,
   formatMcpTable,
   readPath,
   type McpTableColumn,
 } from "@/server/mcp/table";
 import { projectIdSchema } from "@/server/mcp/schemas";
 
+/** A position the latest check didn't confirm must not read as "not ranking". */
+function formatPosition(row: unknown, device: "desktop" | "mobile"): unknown {
+  const position = readPath(row, device, "position");
+  if (readPath(row, device, "notChecked") !== true) return position;
+  return position == null
+    ? "not checked"
+    : `${formatMcpCell(position)} (not rechecked)`;
+}
+
 const RANK_RESULT_COLUMNS: McpTableColumn<unknown>[] = [
   { header: "keyword", value: (row) => readPath(row, "keyword") },
-  { header: "desktop", value: (row) => readPath(row, "desktop", "position") },
+  { header: "desktop", value: (row) => formatPosition(row, "desktop") },
   {
     header: "prev (desktop)",
     value: (row) => readPath(row, "desktop", "previousPosition"),
   },
-  { header: "mobile", value: (row) => readPath(row, "mobile", "position") },
+  { header: "mobile", value: (row) => formatPosition(row, "mobile") },
   {
     header: "prev (mobile)",
     value: (row) => readPath(row, "mobile", "previousPosition"),
@@ -45,7 +55,7 @@ function formatLatestRun(
   if (run.status === "failed")
     return `Latest run: failed — ${run.errorMessage ?? "Unknown error"}`;
   if (run.status === "completed")
-    return `Latest run: ${run.completedAt ?? run.lastCheckedAt ?? "completed"}`;
+    return `Latest run: ${run.completedAt ?? run.lastCheckedAt ?? "completed"}${run.errorMessage ? ` — ${run.errorMessage}` : ""}`;
   return `Latest run: ${run.status}`;
 }
 
@@ -67,7 +77,7 @@ export const getRankTrackerTool = {
   config: {
     title: "Get rank tracker",
     description:
-      "Read-only access to rank tracker configs and their latest results. With `trackerId`, returns config + latest snapshot per keyword, including `trackingKeywordId` for removals. Without it, lists all trackers in the project. Uses no credits. Use create_rank_tracker when no tracker exists; then use add_rank_tracking_keywords, remove_rank_tracking_keywords, estimate_rank_tracker_cost, or run_rank_tracker to manage it. `lastCheckedAt` shows position freshness.",
+      "Read-only access to rank tracker configs and their latest results. With `trackerId`, returns config + latest snapshot per keyword, including `trackingKeywordId` for removals. Without it, lists all trackers in the project. Uses no credits. Use create_rank_tracker when no tracker exists; then use add_rank_tracking_keywords, remove_rank_tracking_keywords, estimate_rank_tracker_cost, or run_rank_tracker to manage it. `lastCheckedAt` shows position freshness. `notChecked: true` means the latest run got no result for that keyword on that device, so its null position is not an absence; `run.errorMessage` names those keywords and why. A position with a null `rankingUrl` means Google hid which page ranks.",
     inputSchema,
     outputSchema: z
       .object({

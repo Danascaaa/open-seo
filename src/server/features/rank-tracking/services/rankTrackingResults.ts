@@ -37,8 +37,8 @@ export async function getLatestResults(
     new Date(Date.now() - days * 24 * 60 * 60 * 1000),
   );
 
-  // All four reads key off the inputs alone, so run them in one parallel round
-  // trip instead of four sequential ones — this endpoint is hot and the DB may
+  // All these reads key off the inputs alone, so run them in one parallel round
+  // trip instead of sequential ones — this endpoint is hot and the DB may
   // be a continent away. The project-scoped config lookup doubles as the
   // authorization gate for the configId-keyed reads racing alongside it: when
   // config is null, throw without returning anything from the other reads.
@@ -48,6 +48,7 @@ export async function getLatestResults(
     currentSnapshots,
     comparisonSnapshots,
     latestRun,
+    latestFullRun,
   ] = await Promise.all([
     RankTrackingRepository.getConfigById({ configId, projectId }),
     RankTrackingRepository.getKeywordsForConfig(configId),
@@ -56,6 +57,7 @@ export async function getLatestResults(
     // Comparison snapshots from before the target date
     RankTrackingRepository.getSnapshotsBeforeDate(configId, targetDate),
     RankTrackingRepository.getLatestRunForConfig(configId),
+    RankTrackingRepository.getLatestFinishedFullRun(configId),
   ]);
   if (!config) {
     throw new AppError("INTERNAL_ERROR", "Rank tracking config not found");
@@ -94,6 +96,11 @@ export async function getLatestResults(
     }
   }
 
+  const isTracked = {
+    desktop: config.devices !== "mobile",
+    mobile: config.devices !== "desktop",
+  };
+
   // Build result rows
   const rows = new Map<string, RankTrackingRow>(
     activeKeywords.map((keyword) => [
@@ -107,9 +114,11 @@ export async function getLatestResults(
         cpc: keyword.cpc,
         desktop: createEmptyDeviceResult(
           previousPositions.get(`${keyword.id}:desktop`) ?? null,
+          isTracked.desktop,
         ),
         mobile: createEmptyDeviceResult(
           previousPositions.get(`${keyword.id}:mobile`) ?? null,
+          isTracked.mobile,
         ),
       },
     ]),
@@ -127,6 +136,10 @@ export async function getLatestResults(
       previousPositions.get(
         `${snapshot.trackingKeywordId}:${snapshot.device}`,
       ) ?? null,
+      // Older than the latest full check: that check missed this keyword.
+      isTracked[snapshot.device] &&
+        latestFullRun !== null &&
+        snapshot.checkedAt < latestFullRun.startedAt,
     );
 
     if (!latestStartedAt || snapshot.checkedAt > latestStartedAt) {
@@ -165,23 +178,27 @@ function parseSerpFeatures(raw: string | null): string[] {
 
 function createEmptyDeviceResult(
   previousPosition: number | null,
+  isTracked: boolean,
 ): RankTrackingDeviceResult {
   return {
     position: null,
     previousPosition,
     rankingUrl: null,
     serpFeatures: [],
+    notChecked: isTracked,
   };
 }
 
 function toDeviceResult(
   snapshot: SnapshotRow,
   previousPosition: number | null,
+  notChecked: boolean,
 ): RankTrackingDeviceResult {
   return {
     position: snapshot.position,
     previousPosition,
     rankingUrl: snapshot.url,
     serpFeatures: parseSerpFeatures(snapshot.serpFeatures),
+    notChecked,
   };
 }
