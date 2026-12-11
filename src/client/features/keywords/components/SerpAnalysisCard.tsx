@@ -102,16 +102,23 @@ function SerpAnalysisTable({ items }: { items: SerpResultItem[] }) {
               </td>
               <td className="min-w-0 max-w-0">
                 <div className="flex flex-col gap-0.5">
-                  <a
-                    href={item.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-medium text-primary hover:underline truncate flex items-center gap-1"
-                    title={item.title}
-                  >
-                    {item.title || item.url}
-                    <ExternalLink className="size-3 shrink-0 opacity-40" />
-                  </a>
+                  {item.url ? (
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-medium text-primary hover:underline truncate flex items-center gap-1"
+                      title={item.title}
+                    >
+                      {item.title || item.url}
+                      <ExternalLink className="size-3 shrink-0 opacity-40" />
+                    </a>
+                  ) : (
+                    // Google hid the link behind a redirect.
+                    <span className="font-medium truncate" title={item.title}>
+                      {item.title}
+                    </span>
+                  )}
                   <span className="text-xs text-base-content/40 truncate">
                     {item.domain}
                   </span>
